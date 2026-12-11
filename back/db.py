@@ -1,17 +1,17 @@
-"""db — MySQL access (spec/04-database.md).
+"""db — MySQL access.
 
 One connection per request (single-user local app; a remote connect is ~50 ms
 and keeps the module dead simple). Session time_zone is pinned to UTC so
 UNIX_TIMESTAMP()/created_at math is stable.
 """
 
-import hashlib
 import json
 import threading
 
 import pymysql
 
 from config import CONFIG
+
 
 _lock = threading.Lock()
 
@@ -81,6 +81,7 @@ def get_languages():
 
 
 def upsert_languages(items):
+    """Seed the languages table (used by --init-db flows / manual seeding)."""
     execute("DELETE FROM languages")
     for it in items:
         execute(
@@ -159,36 +160,16 @@ def ensure_column(table, column, ddl):
         execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
-def capture_cache_key(source_text, source_lang, target_lang):
-    """Same shape as the translate cache_key, tagged for the web capture path."""
-    return hashlib.sha256(
-        f"{source_text}\n{source_lang}\n{target_lang}\ngoogle-web".encode()
-    ).hexdigest()
-
-
-def insert_capture(row):
-    """Insert a captured google-web translation unless already stored.
-
-    Returns (id, inserted?) — re-opening the same translation on the site
-    must not pile up duplicates.
-    """
-    existing = query(
-        "SELECT id FROM translations WHERE cache_key = %s LIMIT 1",
-        (row["cache_key"],), one=True,
-    )
-    if existing:
-        return existing["id"], False
-    rid = execute(
-        """INSERT INTO translations
-           (source_lang, target_lang, source_text, translated_text,
-            engine, from_cache, cache_key, duration_ms, origin_url)
-           VALUES (%s,%s,%s,%s,'google-web',0,%s,0,%s)""",
-        (
-            row["source_lang"], row["target_lang"], row["source_text"],
-            row["translated_text"], row["cache_key"], row.get("origin_url"),
-        ),
-    )
-    return rid, True
+def delete_translation(tid):
+    """DELETE one history row; True if a row was removed."""
+    with _lock:
+        conn = connect()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM translations WHERE id = %s", (tid,))
+                return cur.rowcount > 0
+        finally:
+            conn.close()
 
 
 def toggle_favorite(tid):

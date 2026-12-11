@@ -1,16 +1,13 @@
 {
-  "name": "lang-web-preview",
+  "name": "lang-web",
   "private": true,
-  "version": "0.1.0",
-  "description": "Browser preview of the lang translator envelope — same DivKit renderer version as the ext host (spec/01-architecture.md).",
+  "type": "module",
   "scripts": {
     "build": "node build.mjs"
   },
-  "dependencies": {
-    "@divkitframework/divkit": "33.11.0"
-  },
   "devDependencies": {
-    "esbuild": "^0.24.0",
-    "typescript": "^5.6.0"
+    "esbuild": "^0.25.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
   }
 }

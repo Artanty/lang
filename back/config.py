@@ -13,8 +13,6 @@ _DEFAULTS = {
     "DB_DATABASE": "cs99850_lang",
     "DB_USERNAME": "cs99850_lang",
     "DB_PASSWORD": "",
-    "LIBRETRANSLATE_URL": "http://127.0.0.1:5000",
-    "LIBRETRANSLATE_API_KEY": "",
     "LANG_DEFAULT_TARGET": "ru",
     "LANG_ENGINE_TIMEOUT": "30",
 }

@@ -12,7 +12,16 @@ import logging
 from curl_cffi import requests as creq
 
 from config import CONFIG
-from engine import EngineError
+
+log = logging.getLogger("lang")
+
+
+class EngineError(Exception):
+    """Maps to the API's 502 engine_error."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
 
 log = logging.getLogger("lang")
 

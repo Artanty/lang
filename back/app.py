@@ -1,8 +1,10 @@
-"""lang back — SDUI translator service (spec/01-architecture.md, spec/03-api.md).
+"""lang back — Google-gtx translator API.
 
-Serves the DivKit envelope, the live patch documents and the translate /
-languages / history API; proxies the LibreTranslate engine and persists
-history in MySQL. Local-only: binds 127.0.0.1.
+Translate via Google's unofficial gtx endpoint (gtx.py), persist history in
+MySQL, serve the web app build at /. Local-only: binds 127.0.0.1.
+Backend features (openapi, ...) mount via the backend-slots loader —
+FEAT_<ID>_SLOT env rows decide what fills the `route` slot (see
+features/loader.py).
 
 Run:      .venv/bin/python app.py
 Init DB:  .venv/bin/python app.py --init-db
@@ -16,13 +18,14 @@ import time
 from pathlib import Path
 
 import pymysql
-import requests
 from flask import Flask, jsonify, request, send_from_directory
 
+from features import loader as feat_loader
+
 import db
-import engine
 import gtx
-import sdui
+
+__version__ = "1.0.0"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -37,6 +40,7 @@ BACK_DIR = Path(__file__).resolve().parent
 WEB_DIST = BACK_DIR.parent / "web" / "dist"
 
 app = Flask(__name__, static_folder=None)
+app.config["OPENAPI_TITLE"] = "lang back"
 
 
 @app.after_request
@@ -55,96 +59,32 @@ def error(status: int, code: str, message: str):
 
 @app.get("/healthz")
 def healthz():
+    """Liveness + DB reachability.
+
+    openapi-response 200: {"status": "ok", "db": true}
+    """
     db_ok = True
     try:
         db.query("SELECT 1")
     except pymysql.MySQLError:
         db_ok = False
-    return jsonify(
-        status="ok", db=db_ok, engine=engine.healthy(),
-        engine_url=CONFIG["LIBRETRANSLATE_URL"],
-    )
-
-
-# -- sdui ---------------------------------------------------------------------
-
-
-@app.get("/translator/v1/sdui/envelope.json")
-def envelope():
-    return app.response_class(
-        json.dumps(sdui.build_envelope(), ensure_ascii=False, indent=2),
-        mimetype="application/json",
-    )
-
-
-@app.get("/translator/v1/sdui/patch/latest.json")
-def patch_latest():
-    return app.response_class(
-        json.dumps(sdui.build_latest_patch(), ensure_ascii=False, indent=2),
-        mimetype="application/json",
-    )
-
-
-@app.get("/translator/v1/sdui/patch/translate.json")
-def patch_translate():
-    """Translate-and-patch in one GET — the card's only data channel.
-
-    The web renderer's `download` action carries the request in the URL
-    (DivKit expressions can't url-encode), so `q` is parsed from the RAW
-    query string: everything after the first `q=` up to the end. `&` inside
-    the text therefore survives; `#` is cut by the browser client-side
-    (fragment) — a documented v1 limitation. Always answers 200: failures
-    come back as an error patch so the card renders them.
-    """
-    from urllib.parse import unquote
-
-    raw = request.query_string.decode("utf-8", "replace")
-    head, _, q_part = raw.partition("q=")
-    text = unquote(q_part).strip()
-    params = {}
-    for pair in head.rstrip("&").split("&"):
-        if "=" in pair:
-            k, _, v = pair.partition("=")
-            params[k] = unquote(v)
-    frm = params.get("from") or "auto"
-    to = params.get("to") or ""
-
-    outcome = _do_translate(text, frm, to, params.get("engine") or "libretranslate")
-    row, flag = outcome[0], outcome[1]
-    if isinstance(row, int):
-        doc = sdui.build_error_patch(f"{flag}: {outcome[2]}")
-    else:
-        try:
-            languages = db.get_languages()
-        except pymysql.MySQLError:
-            languages = []
-        doc = sdui.build_translation_patch(row, languages)
-    return app.response_class(
-        json.dumps(doc, ensure_ascii=False, indent=2),
-        mimetype="application/json",
-    )
+    return jsonify(status="ok", db=db_ok, engine="google-gtx")
 
 
 # -- api ----------------------------------------------------------------------
 
 
-# engine whitelist: name -> cache-key token. libretranslate keeps the
-# legacy "text" token so existing cache rows still hit.
-ENGINES = {"libretranslate": "text", "google-gtx": "google-gtx"}
-
-
-def _do_translate(text: str, frm: str, to: str, engine_name: str = "libretranslate"):
+def _do_translate(text: str, frm: str, to: str):
     """Shared translate pipeline.
 
     Returns (row_dict, from_cache) on success or (http_status, code, message).
+    gtx accepts sl=auto and reports detection in its response, so the engine
+    call happens BEFORE the cache-key/same-language logic.
     """
     if not text:
         return 400, "empty_text", "source_text is empty"
     if len(text) > 5000:
         return 400, "text_too_long", "source_text exceeds 5000 characters"
-    if engine_name not in ENGINES:
-        return 400, "bad_engine", f"unknown engine {engine_name!r}"
-    cache_token = ENGINES[engine_name]
 
     try:
         languages = db.get_languages()
@@ -156,86 +96,40 @@ def _do_translate(text: str, frm: str, to: str, engine_name: str = "libretransla
     if to not in codes:
         return 400, "bad_language", f"unknown target language {to!r}"
 
-    if engine_name == "google-gtx":
-        # gtx accepts sl=auto and reports detection in the response, so the
-        # call happens BEFORE the cache-key/flip logic (spec/05-engine.md)
-        started = time.monotonic()
-        try:
-            result = gtx.translate(text, frm, to)
-        except engine.EngineError as e:
-            return 502, "engine_error", e.message
-        duration_ms = int((time.monotonic() - started) * 1000)
-        detected = result["detected_lang"] if frm == "auto" else None
-        resolved = detected or frm
-        target_flipped = False
-        if resolved == to:
-            if frm == "auto":
-                others = codes - {resolved}
-                if len(others) == 1:
-                    to = others.pop()
-                    target_flipped = True
-                    try:
-                        result = gtx.translate(text, resolved, to)
-                    except engine.EngineError as e:
-                        return 502, "engine_error", e.message
-                    duration_ms = int((time.monotonic() - started) * 1000)
-                else:
-                    return 400, "same_language", f"source and target are both {to}"
-            else:
-                return 400, "same_language", f"source and target are both {to}"
-        cache_key = hashlib.sha256(
-            f"{text}\n{resolved}\n{to}\n{cache_token}".encode()
-        ).hexdigest()
-        hit = db.latest_by_cache_key(cache_key)
-        if hit:
-            return hit, True
-        row = dict(
-            id=None,
-            source_lang=resolved, target_lang=to, source_text=text,
-            translated_text=result["translated_text"],
-            detected_lang=result["detected_lang"] or detected,
-            alternatives=result["alternatives"],
-            engine=engine_name, cache_key=cache_key, duration_ms=duration_ms,
-            target_flipped=target_flipped, favorite=0,
-        )
-        try:
-            row["id"] = db.insert_translation(row)
-        except pymysql.MySQLError as e:
-            log.error("history insert failed (translation still returned): %s", e)
-        return row, False
-
+    started = time.monotonic()
     try:
-        detected = engine.detect(text) if frm == "auto" else None
-    except engine.EngineError as e:
+        result = gtx.translate(text, frm, to)
+    except gtx.EngineError as e:
         return 502, "engine_error", e.message
+    duration_ms = int((time.monotonic() - started) * 1000)
+
+    detected = result["detected_lang"] if frm == "auto" else None
     resolved = detected or frm
     target_flipped = False
     if resolved == to:
         if frm == "auto":
             # keyboard-following smart target: typing the other language of a
-            # two-language engine flips the target instead of erroring
+            # two-language setup flips the target instead of erroring
             others = codes - {resolved}
             if len(others) == 1:
                 to = others.pop()
                 target_flipped = True
+                try:
+                    result = gtx.translate(text, resolved, to)
+                except gtx.EngineError as e:
+                    return 502, "engine_error", e.message
+                duration_ms = int((time.monotonic() - started) * 1000)
             else:
                 return 400, "same_language", f"source and target are both {to}"
         else:
             return 400, "same_language", f"source and target are both {to}"
 
     cache_key = hashlib.sha256(
-        f"{text}\n{resolved}\n{to}\n{cache_token}".encode()
+        f"{text}\n{resolved}\n{to}\ngoogle-gtx".encode()
     ).hexdigest()
     hit = db.latest_by_cache_key(cache_key)
     if hit:
         return hit, True
-
-    started = time.monotonic()
-    try:
-        result = engine.translate(text, resolved, to)
-    except engine.EngineError as e:
-        return 502, "engine_error", e.message
-    duration_ms = int((time.monotonic() - started) * 1000)
 
     row = dict(
         id=None,
@@ -243,7 +137,7 @@ def _do_translate(text: str, frm: str, to: str, engine_name: str = "libretransla
         translated_text=result["translated_text"],
         detected_lang=result["detected_lang"] or detected,
         alternatives=result["alternatives"],
-        engine=engine_name, cache_key=cache_key, duration_ms=duration_ms,
+        engine="google-gtx", cache_key=cache_key, duration_ms=duration_ms,
         target_flipped=target_flipped, favorite=0,
     )
     try:
@@ -282,12 +176,16 @@ def _row_to_api(row, from_cache: bool):
 
 @app.post("/translator/v1/api/translate")
 def translate():
+    """Translate text via Google (gtx) with caching and history persistence.
+
+    openapi-body: {"source_text": "hello world", "from": "auto", "to": "ru"}
+    openapi-response 200: {"status": "ok", "translation_id": 42, "translated_text": "Привет, мир", "detected_lang": "en", "source_lang": "en", "target_lang": "ru", "from_cache": false, "alternatives": [], "target_flipped": false}
+    """
     data = request.get_json(silent=True) or {}
     outcome = _do_translate(
         str(data.get("source_text") or "").strip(),
         str(data.get("from") or "auto"),
         str(data.get("to") or ""),
-        str(data.get("engine") or "libretranslate"),
     )
     row, flag = outcome[0], outcome[1]
     if isinstance(row, int):
@@ -295,34 +193,12 @@ def translate():
     return _row_to_api(row, flag)
 
 
-@app.post("/translator/v1/api/captures")
-def captures():
-    """Store a translation captured by the google-web observer extension."""
-    data = request.get_json(silent=True) or {}
-    source_text = str(data.get("source_text") or "").strip()
-    translated_text = str(data.get("translated_text") or "").strip()
-    source_lang = str(data.get("source_lang") or "auto").strip() or "auto"
-    target_lang = str(data.get("target_lang") or "").strip()
-    if not source_text or not translated_text or not target_lang:
-        return error(400, "bad_request",
-                     "source_text, translated_text and target_lang are required")
-    origin = str(data.get("origin_url") or "")[:512]
-    row = dict(
-        source_lang=source_lang, target_lang=target_lang,
-        source_text=source_text[:60000], translated_text=translated_text[:60000],
-        origin_url=origin or None,
-        cache_key=db.capture_cache_key(source_text, source_lang, target_lang),
-    )
-    try:
-        tid, inserted = db.insert_capture(row)
-    except pymysql.MySQLError as e:
-        return error(500, "internal", f"database error: {e}")
-    return jsonify(status="ok", translation_id=tid,
-                   duplicate=not inserted)
-
-
 @app.get("/translator/v1/api/languages")
 def languages():
+    """Supported language list (DB table, builtin fallback on fault).
+
+    openapi-response 200: {"status": "ok", "source": "db", "languages": [{"code": "en", "name": "English", "targets": []}]}
+    """
     try:
         items = db.get_languages()
         source = "db" if db.query("SELECT 1 FROM languages LIMIT 1") else "fallback"
@@ -332,52 +208,12 @@ def languages():
     return jsonify(status="ok", source=source, languages=items)
 
 
-@app.post("/translator/v1/api/languages/refresh")
-def languages_refresh():
-    try:
-        items = engine.languages()
-    except engine.EngineError as e:
-        return error(502, "engine_error", e.message)
-    clean = [
-        {"code": str(it["code"]), "name": str(it.get("name") or it["code"]),
-         "targets": [str(t) for t in it.get("targets", [])]}
-        for it in items if isinstance(it, dict) and it.get("code")
-    ]
-    try:
-        count = db.upsert_languages(clean)
-    except pymysql.MySQLError as e:
-        return error(500, "internal", f"database error: {e}")
-    return jsonify(status="ok", languages=count)
-
-
-@app.get("/translator/v1/sdui/patch/favorite.json")
-def patch_favorite():
-    """Toggle the favorite flag of a translation row; patch sets result_fav.
-
-    `id` comes from the card's result_id variable (set by the translate
-    patch). Unknown/empty id → no-op patch that only clears status.
-    """
-    try:
-        tid = int(request.args.get("id") or "")
-    except ValueError:
-        tid = None
-    fav = None
-    if tid is not None:
-        try:
-            fav = db.toggle_favorite(tid)
-        except pymysql.MySQLError as e:
-            log.error("favorite toggle failed: %s", e)
-    sets = [sdui._setvar("status", "")]
-    if fav is not None:
-        sets.insert(0, sdui._setvar("result_fav", "1" if fav else "0"))
-    return app.response_class(
-        json.dumps(sdui._apply_patch(sets), ensure_ascii=False, indent=2),
-        mimetype="application/json",
-    )
-
-
 @app.get("/translator/v1/api/history")
 def history():
+    """Latest translations, newest first; favorite=1 returns starred rows.
+
+    openapi-response 200: {"status": "ok", "items": [{"id": 42, "created_at": "2026-12-12T00:00:00Z", "source_lang": "en", "target_lang": "ru", "source_text": "hello world", "translated_text": "Привет, мир", "engine": "google-gtx", "favorite": 0}]}
+    """
     try:
         limit = min(50, max(1, int(request.args.get("limit", 10))))
     except ValueError:
@@ -401,6 +237,7 @@ def history():
             "engine": r["engine"],
             "origin_url": r.get("origin_url"),
             "alternatives": _parse_alternatives(r.get("alternatives")),
+            "favorite": int(bool(r.get("favorite"))),
         }
         for r in rows
     ]
@@ -409,7 +246,11 @@ def history():
 
 @app.post("/translator/v1/api/favorite")
 def api_favorite():
-    """JSON twin of patch/favorite.json for non-DivKit clients (translator-ext)."""
+    """Toggle the favorite flag of a translation row.
+
+    openapi-body: {"id": 42}
+    openapi-response 200: {"status": "ok", "id": 42, "favorite": true}
+    """
     data = request.get_json(silent=True) or {}
     try:
         tid = int(data.get("id") or "")
@@ -424,26 +265,51 @@ def api_favorite():
     return jsonify(status="ok", id=tid, favorite=fav)
 
 
-# -- web preview (lang/web build output) ---------------------------------------
+@app.delete("/translator/v1/api/history/<int:tid>")
+def delete_history(tid):
+    """Delete one translation row from history.
+
+    openapi-response 200: {"status": "ok", "id": 42, "deleted": true}
+    """
+    try:
+        deleted = db.delete_translation(tid)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    if not deleted:
+        return error(400, "bad_request", f"no translation with id {tid}")
+    return jsonify(status="ok", id=tid, deleted=True)
+
+
+# -- web app (lang/web build output) -------------------------------------------
 
 
 @app.get("/")
 def index():
+    """Serve the lang web app build, or a service descriptor when not built.
+
+    openapi-response 200: {"status": "ok", "service": "lang back", "api": "/openapi.json"}
+    """
     if (WEB_DIST / "index.html").exists():
         return send_from_directory(WEB_DIST, "index.html")
-    return jsonify(
-        status="ok",
-        service="lang back",
-        envelope="/translator/v1/sdui/envelope.json",
-        docs="spec/03-api.md",
-    )
+    return jsonify(status="ok", service="lang back", api="/openapi.json")
 
 
-@app.get("/static/<path:filename>")
+@app.get("/assets/<path:filename>")
 def static_files(filename):
+    """Static assets of the lang web app build (JS/CSS chunks).
+
+    openapi-response 200: "asset bytes"
+    """
     if not WEB_DIST.exists():
-        return error(404, "bad_request", "web preview not built")
-    return send_from_directory(WEB_DIST / "static", filename)
+        return error(404, "bad_request", "web app not built")
+    return send_from_directory(WEB_DIST / "assets", filename)
+
+
+# -- backend features (backend-slots loader) -----------------------------------
+
+mounted = feat_loader.mount_backend_features(app)
+if mounted:
+    log.info("backend features mounted: %s", ", ".join(mounted))
 
 
 # -- errors --------------------------------------------------------------------
@@ -459,31 +325,27 @@ def method_not_allowed(_e):
     return error(405, "bad_request", "method not allowed")
 
 
-@app.errorhandler(Exception)
-def internal(e):
-    log.exception("unhandled error")
-    return error(500, "internal", str(e))
+# -- main ----------------------------------------------------------------------
 
 
 def init_db():
-    sql = (BACK_DIR / "sql" / "schema.sql").read_text()
+    schema = (BACK_DIR / "sql" / "schema.sql").read_text()
     conn = db.connect()
     try:
         with conn.cursor() as cur:
-            for stmt in (s for s in sql.split(";\n") if s.strip()):
-                cur.execute(stmt)
+            for stmt in filter(None, (s.strip() for s in schema.split(";"))):
+                if stmt:
+                    cur.execute(stmt)
     finally:
         conn.close()
-    db.ensure_column("translations", "origin_url", "VARCHAR(512) NULL")
-    log.info("schema applied (idempotent)")
+    for column, ddl in (("favorite", "TINYINT(1) NOT NULL DEFAULT 0"),
+                        ("alternatives", "TEXT NULL")):
+        db.ensure_column("translations", column, ddl)
+    print("schema applied")
 
 
 if __name__ == "__main__":
     if "--init-db" in sys.argv:
         init_db()
-        sys.exit(0)
-    log.info(
-        "lang back on http://127.0.0.1:%s (engine %s)",
-        CONFIG["PORT"], CONFIG["LIBRETRANSLATE_URL"],
-    )
-    app.run(host="127.0.0.1", port=CONFIG["PORT"], debug=False)
+    else:
+        app.run(host="127.0.0.1", port=CONFIG["PORT"], debug=True)
