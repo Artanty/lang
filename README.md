@@ -1,49 +1,38 @@
-# lang — SDUI translator
+# lang
 
-A translator that plugs into the `ext` Chrome-extension host as a side-panel
-tab. The UI is **server-driven**: one DivKit JSON envelope (pure data, no code)
-rendered by the host; a live `download`-patch channel streams results back
-into the card. Backend talks to a LibreTranslate engine and stores history in
-MySQL.
-
-**Spec-first**: `spec/` is the source of truth — start at
-[spec/README.md](spec/README.md) (architecture, envelope, API, DB, engine,
-porting checklist). Code in `back/` (Python/Flask) and `web/` (envelope
-preview page) is the reference implementation.
+Personal translator: Google's unofficial gtx endpoint as the engine, history
+and favorites in MySQL, a React web app that doubles as a native-federation
+remote for [ext](../ext)'s side-panel host.
 
 ## Layout
 
+- `back/` — Flask API on 127.0.0.1:8787
+  - `gtx.py` — the gtx client (curl_cffi w/ Chrome TLS impersonation; plain
+    python-requests gets 429-fingerprinted)
+  - `app.py` — translate / languages / history / favorite / delete +
+    `--init-db`; serves `web/dist` at `/`
+  - `features/` — vendored backend-slots loader + the `openapi` feature
+    (`FEAT_OPENAPI_SLOT=route` in `.env` → `/openapi.json`,
+    `/openapi/validate`; docstrings document the routes)
+- `web/` — React remote. `npm run build` → standalone `dist/` for the
+  browser preview at `http://127.0.0.1:8787/`. In ext, the SAME
+  `src/` is bundled by ext's own build with react externalized to the
+  shared lane (one react instance across all remotes).
+- `build/` — githooklib seat (local `file:` dep). A commit message
+  containing `-d;` runs the copy handler: `web/src` is mirrored into
+  `../ext/web-ext/remotes-dev/lang/src` (that repo commits it on its own
+  cadence), plus the usual version bump + tag.
+
+History lives on `legacy/divkit-translator` — the full DivKit/SDUI +
+LibreTranslate + capture-extension era.
+
+## Run
+
 ```
-spec/      specifications (the app, language-independent)
-back/      Flask service on 127.0.0.1:8787 — envelope, patch, API, MySQL, engine proxy
-web/       browser preview of the same envelope (same DivKit version as ext)
-tools/     sync-envelope.sh — drop the envelope into ../ext as a tab
-```
-
-## Run it (local machine)
-
-```bash
-# 1. engine — local LibreTranslate (or point LIBRETRANSLATE_URL at a hosted API + key)
-docker run -d --name libretranslate --restart unless-stopped -p 127.0.0.1:15000:5000 \
-    libretranslate/libretranslate:latest --load-only en,ru --disable-web-ui
-# first boot downloads models — on this network argos-net.com is throttled to ~300 B/s,
-# so models come via the segmented downloader instead (spec/05-engine.md §Model downloads)
-
-# 2. backend (config in back/.env, see back/.env.example)
-cd back && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python app.py --init-db     # idempotent schema (spec/04)
-.venv/bin/python app.py               # http://127.0.0.1:8787
-
-# 3. languages from the engine into the cache table (repeat when the engine set changes)
-curl -X POST http://127.0.0.1:8787/translator/v1/api/languages/refresh
-
-# 4. preview in a browser
-cd web && npm install && npm run build   # then open http://127.0.0.1:8787/
-
-# 5. ext tab
-tools/sync-envelope.sh                   # writes ../ext/web-ext/remotes/translator/envelope.json
-(cd ../ext/web-ext && npm run build)     # compose validates + bundles; reload the extension
+cd back && .venv/bin/python app.py        # API + web preview on :8787
+cd web && npm install && npm run build    # (re)build the preview
 ```
 
-First engine boot downloads translation models — watch `docker logs -f
-libretranslate` until the gunicorn banner settles (a couple of minutes).
+In ext: `cd ../ext/web-ext && npm run build`, load `dist/` unpacked —
+the "lang" tab in the side panel talks to the running backend
+(manifest `host_permissions` already whitelists 127.0.0.1:8787).
