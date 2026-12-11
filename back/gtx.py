@@ -90,5 +90,5 @@ def translate(q: str, source: str, target: str):
     return {
         "translated_text": translated,
         "detected_lang": detected,
-        "alternatives": alternatives[:5],
+        "alternatives": alternatives,
     }

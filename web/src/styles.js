@@ -132,6 +132,19 @@ export const CSS = `.lang-app {
   color: #a9a9ae;
   font-size: 13px;
 }
+.lang-app .row-alts {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow: hidden;
+  margin-top: 2px;
+}
+.lang-app .row-alts em {
+  font-style: normal;
+  font-size: 11px;
+  color: #8ab4f8;
+  white-space: nowrap;
+}
 .lang-app .star,
 .lang-app .edit,
 .lang-app .del {

@@ -193,6 +193,13 @@ export default function App() {
                 <span className="row-texts" onClick={() => startEdit(h)}>
                   <span>{h.source_text}</span>
                   <span className="row-trans">{h.translated_text}</span>
+                  {h.alternatives.length > 0 && (
+                    <span className="row-alts">
+                      {h.alternatives.map((a) => (
+                        <em key={a}>{a}</em>
+                      ))}
+                    </span>
+                  )}
                 </span>
                 <button className="edit" onClick={() => startEdit(h)}>
                   ✎

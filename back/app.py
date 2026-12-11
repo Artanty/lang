@@ -25,7 +25,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
