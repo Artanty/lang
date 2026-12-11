@@ -25,7 +25,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -263,6 +263,31 @@ def api_favorite():
     if fav is None:
         return error(400, "bad_request", f"no translation with id {tid}")
     return jsonify(status="ok", id=tid, favorite=fav)
+
+
+@app.patch("/translator/v1/api/history/<int:tid>")
+def edit_history(tid):
+    """Edit the texts of one history row.
+
+    openapi-body: {"source_text": "fixed source", "translated_text": "поправленный перевод"}
+    openapi-response 200: {"status": "ok", "id": 42, "updated": ["source_text", "translated_text"]}
+    """
+    data = request.get_json(silent=True) or {}
+    fields = {}
+    for key in ("source_text", "translated_text"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            fields[key] = value.strip()
+    if not fields:
+        return error(400, "bad_request",
+                     "at least one of source_text, translated_text is required")
+    try:
+        updated = db.update_translation(tid, fields)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    if not updated:
+        return error(400, "bad_request", f"no translation with id {tid}")
+    return jsonify(status="ok", id=tid, updated=sorted(fields))
 
 
 @app.delete("/translator/v1/api/history/<int:tid>")

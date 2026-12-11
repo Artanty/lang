@@ -42,6 +42,14 @@ export function toggleFavorite(id) {
   });
 }
 
+export function editHistoryItem(id, fields) {
+  return call("/translator/v1/api/history/" + id, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(fields),
+  });
+}
+
 export function deleteHistoryItem(id) {
   return call("/translator/v1/api/history/" + id, { method: "DELETE" });
 }

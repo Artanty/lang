@@ -133,6 +133,7 @@ export const CSS = `.lang-app {
   font-size: 13px;
 }
 .lang-app .star,
+.lang-app .edit,
 .lang-app .del {
   border: none;
   background: none;
@@ -140,7 +141,25 @@ export const CSS = `.lang-app {
   color: #98989d;
 }
 .lang-app .star:hover,
+.lang-app .edit:hover,
 .lang-app .del:hover {
   color: #fff;
+}
+.lang-app .row-texts {
+  cursor: pointer;
+}
+.lang-app .row-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid #3a3a3c;
+}
+.lang-app .row-edit textarea {
+  min-height: 44px;
+}
+.lang-app .row-edit-actions {
+  display: flex;
+  gap: 6px;
 }
 `;

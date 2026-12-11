@@ -160,6 +160,16 @@ def ensure_column(table, column, ddl):
         execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
+def update_translation(tid, fields):
+    """UPDATE editable fields (source_text/translated_text) of one row."""
+    if not fields:
+        return get_translation(tid) is not None
+    assignments = ", ".join(f"{col} = %s" for col in fields)
+    args = list(fields.values()) + [tid]
+    execute(f"UPDATE translations SET {assignments} WHERE id = %s", args)
+    return get_translation(tid) is not None
+
+
 def delete_translation(tid):
     """DELETE one history row; True if a row was removed."""
     with _lock:
