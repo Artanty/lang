@@ -18,6 +18,7 @@ import sys
 import time
 from pathlib import Path
 
+
 import pymysql
 from flask import Flask, jsonify, request, send_from_directory
 
@@ -26,7 +27,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
