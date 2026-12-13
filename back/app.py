@@ -13,6 +13,7 @@ Init DB:  .venv/bin/python app.py --init-db
 import hashlib
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -373,4 +374,8 @@ if __name__ == "__main__":
     if "--init-db" in sys.argv:
         init_db()
     else:
-        app.run(host="127.0.0.1", port=CONFIG["PORT"], debug=True)
+        # HOST comes from the deploy Dockerfile (0.0.0.0); locally it stays
+        # unset -> 127.0.0.1. The debug reloader is local-only: in a container
+        # it would double the process and expose the debugger.
+        host = os.environ.get("HOST", "127.0.0.1")
+        app.run(host=host, port=CONFIG["PORT"], debug=host == "127.0.0.1")
