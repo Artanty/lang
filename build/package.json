@@ -10,6 +10,6 @@
   "author": "",
   "license": "ISC",
   "devDependencies": {
-    "githooklib": "file:../../githooklib"
+    "githooklib": "^2.6.0"
   }
 }
