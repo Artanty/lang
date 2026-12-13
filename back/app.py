@@ -29,7 +29,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -377,8 +377,18 @@ if __name__ == "__main__":
     if "--init-db" in sys.argv:
         init_db()
     else:
-        # HOST comes from the deploy Dockerfile (0.0.0.0); locally it stays
-        # unset -> 127.0.0.1. The debug reloader is local-only: in a container
-        # it would double the process and expose the debugger.
-        host = os.environ.get("HOST", "127.0.0.1")
-        app.run(host=host, port=CONFIG["PORT"], debug=host == "127.0.0.1")
+        # Deploy detection is the port footprint, not a HOST env promise: the
+        # generated Dockerfile sets HOST=0.0.0.0, but nothing guarantees that ENV
+        # reaches os.environ in every container layout — a loopback default
+        # with a real env PORT row means snapdeploy kills the container before
+        # it can serve (live 2026-12-13). So: an explicit HOST wins; otherwise
+        # any real env port row (HST_PORT/PRJ_PORT/PORT) means deploy -> bind
+        # 0.0.0.0; only a purely local boot (port from .env/defaults) stays on
+        # 127.0.0.1. The debug reloader follows: local-only, never in a container
+        # (it would double the process and expose the debugger).
+        deployed = bool(os.environ.get("HST_PORT")
+                        or os.environ.get("PRJ_PORT")
+                        or os.environ.get("PORT"))
+        host = os.environ.get("HOST") or ("0.0.0.0" if deployed else "127.0.0.1")
+        app.run(host=host, port=CONFIG["PORT"], debug=host == "127.0.0.1",
+                threaded=True)
