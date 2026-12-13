@@ -1,11 +1,12 @@
 // API client for lang back. In the ext side panel the back runs on
-// 127.0.0.1:8787 (host_permissions); in the local browser preview it is the
-// same origin that serves the app.
+// 127.0.0.1:8787 (host_permissions); the local browser preview talks to the
+// prod back when LANG_BACK_URL is baked in at build time (web/.env), else to
+// the same origin that serves the app.
 
 const BASE =
   typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id
     ? "http://127.0.0.1:8787"
-    : "";
+    : import.meta.env.LANG_BACK_URL ?? "";
 
 async function call(path, init) {
   const r = await fetch(BASE + path, init);
