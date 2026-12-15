@@ -1,12 +1,16 @@
 """db — MySQL access.
 
-One connection per request (single-user local app; a remote connect is ~50 ms
-and keeps the module dead simple). Session time_zone is pinned to UTC so
-UNIX_TIMESTAMP()/created_at math is stable.
+One connection per statement (single-user local app; a remote connect is ~30 ms
+and keeps the module dead simple) — except inside `session()`, where several
+statements share one connect: it is also the intermittently failing part
+([Errno 60]), so an endpoint that needs three statements should not pay for
+three of them. Session time_zone is pinned to UTC so UNIX_TIMESTAMP()/created_at
+math is stable.
 """
 
 import json
 import threading
+from contextlib import contextmanager
 
 import pymysql
 
@@ -14,9 +18,14 @@ from config import CONFIG
 
 
 _lock = threading.Lock()
+_local = threading.local()
 
 
 def connect():
+    # read/write timeouts are not optional here: the remote sometimes accepts
+    # a connection and then never answers, and without them that thread sits
+    # in recv() forever while holding the module lock — every other DB call
+    # queues behind it and the whole back is dead until a restart
     return pymysql.connect(
         host=CONFIG["DB_HOST"],
         port=int(CONFIG["DB_PORT"]),
@@ -26,31 +35,63 @@ def connect():
         charset="utf8mb4",
         autocommit=True,
         connect_timeout=10,
+        read_timeout=20,
+        write_timeout=20,
         init_command="SET time_zone = '+00:00'",
     )
 
 
-def query(sql, args=(), *, one=False):
+@contextmanager
+def session():
+    """One connection for every query()/execute() inside the block.
+
+    Nested blocks reuse the outer connection; the thread's own, so concurrent
+    requests never share it.
+    """
+    if getattr(_local, "conn", None):
+        yield
+        return
+    conn = connect()
+    _local.conn = conn
+    try:
+        yield
+    finally:
+        _local.conn = None
+        try:
+            conn.close()
+        except pymysql.MySQLError:
+            pass  # a dropped link must not mask the statement's own result
+
+
+@contextmanager
+def _connection():
+    """Yield the connection a statement runs on: the one pinned by session(),
+    else a fresh one, opened and closed under the module lock."""
+    pinned = getattr(_local, "conn", None)
+    if pinned is not None:
+        yield pinned
+        return
     with _lock:
         conn = connect()
         try:
-            with conn.cursor(pymysql.cursors.DictCursor) as cur:
-                cur.execute(sql, args)
-                rows = cur.fetchall()
+            yield conn
         finally:
             conn.close()
+
+
+def query(sql, args=(), *, one=False):
+    with _connection() as conn:
+        with conn.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute(sql, args)
+            rows = cur.fetchall()
     return (rows[0] if rows else None) if one else rows
 
 
 def execute(sql, args=()):
-    with _lock:
-        conn = connect()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(sql, args)
-                return cur.lastrowid
-        finally:
-            conn.close()
+    with _connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, args)
+            return cur.lastrowid
 
 
 # -- languages ---------------------------------------------------------------
@@ -170,19 +211,145 @@ def update_translation(tid, fields):
     return get_translation(tid) is not None
 
 
+def _purge(statements):
+    """Run DELETEs on one connection; True if the LAST one removed a row
+    (the ones before it only clear dependents)."""
+    with _connection() as conn:
+        with conn.cursor() as cur:
+            for sql, args in statements:
+                cur.execute(sql, args)
+            return cur.rowcount > 0
+
+
 def delete_translation(tid):
-    """DELETE one history row; True if a row was removed."""
-    with _lock:
-        conn = connect()
-        try:
-            with conn.cursor() as cur:
-                cur.execute("DELETE FROM translations WHERE id = %s", (tid,))
-                return cur.rowcount > 0
-        finally:
-            conn.close()
+    """DELETE one history row with its topic links and images."""
+    return _purge([
+        ("DELETE FROM images WHERE translation_id = %s", (tid,)),
+        ("DELETE FROM topic_words WHERE translation_id = %s", (tid,)),
+        ("DELETE FROM translations WHERE id = %s", (tid,)),
+    ])
 
 
 def toggle_favorite(tid):
     execute("UPDATE translations SET favorite = 1 - favorite WHERE id = %s", (tid,))
     row = get_translation(tid)
     return bool(row["favorite"]) if row else None
+
+
+# -- topics -------------------------------------------------------------------
+
+
+def list_topics():
+    """[{id, name, word_count}] by name."""
+    return query(
+        "SELECT t.id, t.name, (SELECT COUNT(*) FROM topic_words w "
+        "WHERE w.topic_id = t.id) AS word_count FROM topics t ORDER BY t.name"
+    )
+
+
+def get_topic(tid):
+    return query("SELECT id, name FROM topics WHERE id = %s", (tid,), one=True)
+
+
+def topic_by_name(name):
+    return query("SELECT id FROM topics WHERE name = %s", (name,), one=True)
+
+
+def insert_topic(name):
+    return execute("INSERT INTO topics (name) VALUES (%s)", (name,))
+
+
+def rename_topic(tid, name):
+    """UPDATE the name of one row; True if the topic exists."""
+    execute("UPDATE topics SET name = %s WHERE id = %s", (name, tid))
+    return get_topic(tid) is not None
+
+
+def delete_topic(tid):
+    """DELETE a topic with its word links and images (the words themselves stay)."""
+    return _purge([
+        ("DELETE FROM images WHERE topic_id = %s", (tid,)),
+        ("DELETE FROM topic_words WHERE topic_id = %s", (tid,)),
+        ("DELETE FROM topics WHERE id = %s", (tid,)),
+    ])
+
+
+def topic_translations(tid, limit=200):
+    """Words of one topic, newest first."""
+    return query(
+        "SELECT t.*, UNIX_TIMESTAMP(t.created_at) AS ts FROM translations t "
+        "JOIN topic_words w ON w.translation_id = t.id "
+        "WHERE w.topic_id = %s ORDER BY t.id DESC LIMIT %s",
+        (tid, limit),
+    )
+
+
+def topics_of_words(tids):
+    """{word_id: [{id, name}]} — the topics each of the given words sits in."""
+    out = {}
+    if not tids:
+        return out
+    rows = query(
+        "SELECT w.translation_id, t.id, t.name FROM topic_words w "
+        "JOIN topics t ON t.id = w.topic_id "
+        "WHERE w.translation_id IN (" + ", ".join(["%s"] * len(tids)) + ") "
+        "ORDER BY t.name",
+        tuple(tids),
+    )
+    for r in rows:
+        out.setdefault(r["translation_id"], []).append(dict(id=r["id"], name=r["name"]))
+    return out
+
+
+def add_word_to_topic(tid, word_id):
+    """Link a word; linking one that is already in the topic is a no-op."""
+    execute(
+        "INSERT IGNORE INTO topic_words (topic_id, translation_id) VALUES (%s, %s)",
+        (tid, word_id),
+    )
+
+
+def remove_word_from_topic(tid, word_id):
+    """Unlink a word from a topic; True if a link was removed."""
+    return _purge([
+        ("DELETE FROM topic_words WHERE topic_id = %s AND translation_id = %s",
+         (tid, word_id)),
+    ])
+
+
+# -- images -------------------------------------------------------------------
+# `column` below is always one of the two owner columns ('translation_id' /
+# 'topic_id'), passed as a literal by app.py — never request data.
+
+
+def images_of(column, ids):
+    """{owner_id: [{id}]} — image metadata for owner ids; blobs stay in the DB."""
+    out = {}
+    if not ids:
+        return out
+    rows = query(
+        "SELECT id, " + column + " AS owner_id FROM images "
+        "WHERE " + column + " IN (" + ", ".join(["%s"] * len(ids)) + ") ORDER BY id",
+        tuple(ids),
+    )
+    for r in rows:
+        out.setdefault(r["owner_id"], []).append(dict(id=r["id"]))
+    return out
+
+
+def insert_image(column, owner_id, mime, data):
+    """Store one image blob under its owner; returns the new image id."""
+    return execute(
+        "INSERT INTO images (" + column + ", mime, size, data) VALUES (%s,%s,%s,%s)",
+        (owner_id, mime, len(data), data),
+    )
+
+
+def get_image(iid):
+    """One image row with its blob (served as-is)."""
+    return query("SELECT mime, data FROM images WHERE id = %s", (iid,), one=True)
+
+
+def delete_image(iid):
+    """DELETE one image; True if a row was removed."""
+    return _purge([("DELETE FROM images WHERE id = %s", (iid,))])

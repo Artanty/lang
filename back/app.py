@@ -10,7 +10,9 @@ Run:      .venv/bin/python app.py
 Init DB:  .venv/bin/python app.py --init-db
 """
 
+import base64
 import hashlib
+import io
 import json
 import logging
 import os
@@ -22,14 +24,14 @@ from pathlib import Path
 
 
 import pymysql
-from flask import Flask, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request, send_file, send_from_directory
 
 from features import loader as feat_loader
 
 import db
 import gtx
 
-__version__ = "1.0.7"
+__version__ = "1.0.8"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -45,12 +47,20 @@ WEB_DIST = BACK_DIR.parent / "web" / "dist"
 
 app = Flask(__name__, static_folder=None)
 app.config["OPENAPI_TITLE"] = "lang back"
+# images ride JSON as base64 (+33%); a stored image is capped at 1 MB anyway
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
 
 
 @app.after_request
 def common_headers(res):
     res.headers["Access-Control-Allow-Origin"] = "*"
-    res.headers["Cache-Control"] = "no-store"
+    # Flask's automatic OPTIONS preflight passes through here as well: a JSON
+    # body and PATCH/DELETE are never CORS-safelisted, so the preview build
+    # that talks to a cross-origin back (LANG_BACK_URL) could not write at all
+    res.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    res.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+    # views serving immutable content (images by id) set their own Cache-Control
+    res.headers.setdefault("Cache-Control", "no-store")
     return res
 
 
@@ -131,7 +141,13 @@ def _do_translate(text: str, frm: str, to: str):
     cache_key = hashlib.sha256(
         f"{text}\n{resolved}\n{to}\ngoogle-gtx".encode()
     ).hexdigest()
-    hit = db.latest_by_cache_key(cache_key)
+    with db.session():
+        hit = db.latest_by_cache_key(cache_key)
+        if hit:
+            try:
+                hit["images"] = db.images_of("translation_id", [hit["id"]]).get(hit["id"], [])
+            except pymysql.MySQLError:
+                hit["images"] = []
     if hit:
         return hit, True
 
@@ -142,7 +158,7 @@ def _do_translate(text: str, frm: str, to: str):
         detected_lang=result["detected_lang"] or detected,
         alternatives=result["alternatives"],
         engine="google-gtx", cache_key=cache_key, duration_ms=duration_ms,
-        target_flipped=target_flipped, favorite=0,
+        target_flipped=target_flipped, favorite=0, images=[],
     )
     try:
         row["id"] = db.insert_translation(row)
@@ -175,6 +191,7 @@ def _row_to_api(row, from_cache: bool):
         duration_ms=row["duration_ms"],
         alternatives=_parse_alternatives(row.get("alternatives")),
         target_flipped=bool(row.get("target_flipped")),
+        images=row.get("images") or [],
     )
 
 
@@ -183,7 +200,7 @@ def translate():
     """Translate text via Google (gtx) with caching and history persistence.
 
     openapi-body: {"source_text": "hello world", "from": "auto", "to": "ru"}
-    openapi-response 200: {"status": "ok", "translation_id": 42, "translated_text": "Привет, мир", "detected_lang": "en", "source_lang": "en", "target_lang": "ru", "from_cache": false, "alternatives": [], "target_flipped": false}
+    openapi-response 200: {"status": "ok", "translation_id": 42, "translated_text": "Привет, мир", "detected_lang": "en", "source_lang": "en", "target_lang": "ru", "from_cache": false, "alternatives": [], "target_flipped": false, "images": [{"id": 7}]}
     """
     data = request.get_json(silent=True) or {}
     outcome = _do_translate(
@@ -214,19 +231,30 @@ def languages():
 
 @app.get("/translator/v1/api/history")
 def history():
-    """Latest translations, newest first; favorite=1 returns starred rows.
+    """Latest translations, newest first; favorite=1 returns starred rows,
+    topic=<id> the words of that topic (it may hold more than one history page).
 
-    openapi-response 200: {"status": "ok", "items": [{"id": 42, "created_at": "2026-12-12T00:00:00Z", "source_lang": "en", "target_lang": "ru", "source_text": "hello world", "translated_text": "Привет, мир", "engine": "google-gtx", "favorite": 0}]}
+    openapi-response 200: {"status": "ok", "items": [{"id": 42, "created_at": "2026-12-12T00:00:00Z", "source_lang": "en", "target_lang": "ru", "source_text": "hello world", "translated_text": "Привет, мир", "engine": "google-gtx", "favorite": 0, "topics": [{"id": 1, "name": "Cyberpunk 2077"}], "images": [{"id": 7}]}]}
     """
+    topic = request.args.get("topic")
     try:
-        limit = min(50, max(1, int(request.args.get("limit", 10))))
+        limit = min(500 if topic else 50, max(1, int(request.args.get("limit", 10))))
     except ValueError:
         limit = 10
     fav = request.args.get("favorite") in ("1", "true", "yes")
     try:
-        rows = (db.favorite_translations if fav else db.recent_translations)(limit)
+        with db.session():
+            if topic:
+                rows = db.topic_translations(int(topic), limit)
+            else:
+                rows = (db.favorite_translations if fav else db.recent_translations)(limit)
+            ids = [r["id"] for r in rows]
+            topics_of = db.topics_of_words(ids)
+            images_of = db.images_of("translation_id", ids)
     except pymysql.MySQLError as e:
         return error(500, "internal", f"database error: {e}")
+    except ValueError:
+        return error(400, "bad_request", "topic must be an integer")
     items = [
         {
             "id": r["id"],
@@ -242,6 +270,8 @@ def history():
             "origin_url": r.get("origin_url"),
             "alternatives": _parse_alternatives(r.get("alternatives")),
             "favorite": int(bool(r.get("favorite"))),
+            "topics": topics_of.get(r["id"], []),
+            "images": images_of.get(r["id"], []),
         }
         for r in rows
     ]
@@ -309,6 +339,225 @@ def delete_history(tid):
     return jsonify(status="ok", id=tid, deleted=True)
 
 
+# -- topics -------------------------------------------------------------------
+# A topic is a user-named group of words (a game, a film, a song...); a word
+# may sit in any number of topics. Topic management lives under /topics, the
+# per-word links under /topics/<id>/words.
+
+
+def _topic_name(data):
+    return str(data.get("name") or "").strip()
+
+
+@app.get("/translator/v1/api/topics")
+def topics():
+    """All topics, each with its word count and attached images.
+
+    openapi-response 200: {"status": "ok", "items": [{"id": 1, "name": "Cyberpunk 2077", "word_count": 3, "images": [{"id": 7}]}]}
+    """
+    try:
+        with db.session():
+            rows = db.list_topics()
+            images_of = db.images_of("topic_id", [t["id"] for t in rows])
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    items = [
+        dict(id=t["id"], name=t["name"], word_count=t["word_count"],
+             images=images_of.get(t["id"], []))
+        for t in rows
+    ]
+    return jsonify(status="ok", items=items)
+
+
+@app.post("/translator/v1/api/topics")
+def create_topic():
+    """Create a topic (names are unique).
+
+    openapi-body: {"name": "Cyberpunk 2077"}
+    openapi-response 200: {"status": "ok", "id": 1, "name": "Cyberpunk 2077"}
+    """
+    name = _topic_name(request.get_json(silent=True) or {})
+    if not 0 < len(name) <= 128:
+        return error(400, "bad_request", "name (1-128 characters) is required")
+    try:
+        if db.topic_by_name(name):
+            return error(409, "duplicate", f"topic {name!r} already exists")
+        topic_id = db.insert_topic(name)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    return jsonify(status="ok", id=topic_id, name=name)
+
+
+@app.patch("/translator/v1/api/topics/<int:tid>")
+def rename_topic(tid):
+    """Rename a topic.
+
+    openapi-body: {"name": "Cyberpunk"}
+    openapi-response 200: {"status": "ok", "id": 1, "name": "Cyberpunk"}
+    """
+    name = _topic_name(request.get_json(silent=True) or {})
+    if not 0 < len(name) <= 128:
+        return error(400, "bad_request", "name (1-128 characters) is required")
+    try:
+        clash = db.topic_by_name(name)
+        if clash and clash["id"] != tid:
+            return error(409, "duplicate", f"topic {name!r} already exists")
+        updated = db.rename_topic(tid, name)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    if not updated:
+        return error(400, "bad_request", f"no topic with id {tid}")
+    return jsonify(status="ok", id=tid, name=name)
+
+
+@app.delete("/translator/v1/api/topics/<int:tid>")
+def delete_topic(tid):
+    """Delete a topic together with its word links and images (the words stay).
+
+    openapi-response 200: {"status": "ok", "id": 1, "deleted": true}
+    """
+    try:
+        deleted = db.delete_topic(tid)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    if not deleted:
+        return error(400, "bad_request", f"no topic with id {tid}")
+    return jsonify(status="ok", id=tid, deleted=True)
+
+
+@app.post("/translator/v1/api/topics/<int:tid>/words")
+def add_topic_word(tid):
+    """Add one word to a topic (adding it twice is a no-op).
+
+    openapi-body: {"id": 42}
+    openapi-response 200: {"status": "ok", "topic_id": 1, "id": 42}
+    """
+    data = request.get_json(silent=True) or {}
+    try:
+        wid = int(data.get("id") or "")
+    except ValueError:
+        return error(400, "bad_request", "id (integer) is required")
+    try:
+        with db.session():
+            if not db.get_topic(tid):
+                return error(400, "bad_request", f"no topic with id {tid}")
+            if not db.get_translation(wid):
+                return error(400, "bad_request", f"no translation with id {wid}")
+            db.add_word_to_topic(tid, wid)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    return jsonify(status="ok", topic_id=tid, id=wid)
+
+
+@app.delete("/translator/v1/api/topics/<int:tid>/words/<int:wid>")
+def remove_topic_word(tid, wid):
+    """Remove one word from a topic (the word itself stays in history).
+
+    openapi-response 200: {"status": "ok", "topic_id": 1, "id": 42, "removed": true}
+    """
+    try:
+        removed = db.remove_word_from_topic(tid, wid)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    return jsonify(status="ok", topic_id=tid, id=wid, removed=removed)
+
+
+# -- images -------------------------------------------------------------------
+# Images arrive as a data URL in JSON (same call() client as the rest of the
+# API, no multipart handling) and are stored as blobs — the deploy has no
+# disk. The type is derived from the bytes, never from the client's label:
+# the blob is served back later with that very Content-Type.
+
+
+IMAGE_MAX_BYTES = 1024 * 1024
+
+
+def _image_mime(data):
+    """Mime type from magic bytes; None for anything that is not an image."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+@app.post("/translator/v1/api/images")
+def upload_image():
+    """Attach an image to a word (translation_id) or to a topic (topic_id).
+
+    openapi-body: {"translation_id": 42, "data": "data:image/jpeg;base64,/9j/4AAQ"}
+    openapi-response 200: {"status": "ok", "image": {"id": 7}}
+    """
+    data = request.get_json(silent=True) or {}
+    try:
+        word_id = int(data.get("translation_id") or 0)
+        topic_id = int(data.get("topic_id") or 0)
+    except ValueError:
+        return error(400, "bad_request", "translation_id and topic_id must be integers")
+    if bool(word_id) == bool(topic_id):
+        return error(400, "bad_request",
+                     "exactly one of translation_id, topic_id is required")
+    try:
+        blob = base64.b64decode(
+            str(data.get("data") or "").partition(",")[2], validate=True
+        )
+    except ValueError:
+        return error(400, "bad_image", "data must be a base64 data URL")
+    mime = _image_mime(blob)
+    if not mime:
+        return error(400, "bad_image", "not a jpeg, png, webp or gif image")
+    if len(blob) > IMAGE_MAX_BYTES:
+        return error(413, "image_too_large", "image exceeds 1 MB")
+    column, owner_id = ("translation_id", word_id) if word_id else ("topic_id", topic_id)
+    try:
+        with db.session():
+            exists = db.get_translation(word_id) if word_id else db.get_topic(topic_id)
+            if not exists:
+                return error(400, "bad_request",
+                             f"no {'translation' if word_id else 'topic'} with id {owner_id}")
+            image_id = db.insert_image(column, owner_id, mime, blob)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    return jsonify(status="ok", image=dict(id=image_id))
+
+
+@app.get("/translator/v1/api/images/<int:iid>")
+def get_image(iid):
+    """One stored image with its own content type. Ids are never reused, so
+    unlike the JSON routes this response is long-cacheable.
+
+    openapi-response 200: "image bytes"
+    """
+    try:
+        row = db.get_image(iid)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    if not row:
+        return error(404, "bad_request", f"no image with id {iid}")
+    res = send_file(io.BytesIO(row["data"]), mimetype=row["mime"])
+    res.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return res
+
+
+@app.delete("/translator/v1/api/images/<int:iid>")
+def delete_image(iid):
+    """Delete one image (its word or topic is untouched).
+
+    openapi-response 200: {"status": "ok", "id": 7, "deleted": true}
+    """
+    try:
+        deleted = db.delete_image(iid)
+    except pymysql.MySQLError as e:
+        return error(500, "internal", f"database error: {e}")
+    if not deleted:
+        return error(400, "bad_request", f"no image with id {iid}")
+    return jsonify(status="ok", id=iid, deleted=True)
+
+
 # -- web app (lang/web build output) -------------------------------------------
 
 
@@ -352,6 +601,11 @@ def not_found(_e):
 @app.errorhandler(405)
 def method_not_allowed(_e):
     return error(405, "bad_request", "method not allowed")
+
+
+@app.errorhandler(413)
+def too_large(_e):
+    return error(413, "too_large", "request body exceeds 4 MB")
 
 
 # -- main ----------------------------------------------------------------------
