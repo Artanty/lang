@@ -1,14 +1,15 @@
 // API client for lang back. In the ext side panel the back runs on
 // 127.0.0.1:8787 (host_permissions); the local browser preview talks to the
-// prod back when LANG_BACK_URL is baked in at build time (web/.env), else to
-// the same origin that serves the app.
+// prod back when PRJ_LANG_BACK_URL is baked in at build time (web/.env, safe
+// api v2 row name; bare LANG_BACK_URL still honored), else to the same origin
+// that serves the app.
 
 // import.meta.env exists only where a build defines it (web/build.mjs) — the
 // ext host bundles this file as-is, so the access has to stay optional.
 const BASE =
   typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id
     ? "http://127.0.0.1:8787"
-    : import.meta.env?.LANG_BACK_URL ?? "";
+    : import.meta.env?.PRJ_LANG_BACK_URL ?? import.meta.env?.LANG_BACK_URL ?? "";
 
 async function call(path, init) {
   const r = await fetch(BASE + path, init);
