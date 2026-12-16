@@ -34,7 +34,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.10"
+__version__ = "1.0.11"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -75,6 +75,7 @@ def error(status: int, code: str, message: str):
 
 
 @app.get("/healthz")
+@app.get("/health")
 def healthz():
     """Liveness + DB reachability.
 
