@@ -23,6 +23,9 @@ from pathlib import Path
 
 
 
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+
 import pymysql
 from flask import Flask, jsonify, request, send_file, send_from_directory
 
@@ -31,7 +34,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.9"
+__version__ = "1.0.10"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -76,13 +79,41 @@ def healthz():
     """Liveness + DB reachability.
 
     openapi-response 200: {"status": "ok", "db": true}
+    The DB probe runs on a throwaway 1s-bounded connection: snapdeploy's
+    health check has a timeout of a few seconds, and a hanging remote MySQL
+    (unwhitelisted/new Fargate egress IP) must not turn a live back into an
+    endless restart loop — `db: false` stays the honest signal instead.
     """
     db_ok = True
     try:
-        db.query("SELECT 1")
-    except pymysql.MySQLError:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(_healthz_db_probe)
+            db_ok = future.result(timeout=2)
+    except FutureTimeoutError:
         db_ok = False
     return jsonify(status="ok", db=db_ok, engine="google-gtx")
+
+
+def _healthz_db_probe():
+    """One SELECT 1 on its own tight-timeout connection; bool. Runs on a worker
+    thread so a DNS/connect hang past the healthz budget can't block the answer."""
+    try:
+        conn = pymysql.connect(
+            host=CONFIG["DB_HOST"],
+            port=int(CONFIG["DB_PORT"]),
+            user=CONFIG["DB_USERNAME"],
+            password=CONFIG["DB_PASSWORD"],
+            database=CONFIG["DB_DATABASE"],
+            connect_timeout=1,
+            read_timeout=1,
+            write_timeout=1,
+        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        conn.close()
+        return True
+    except (pymysql.MySQLError, OSError):
+        return False
 
 
 # -- api ----------------------------------------------------------------------
