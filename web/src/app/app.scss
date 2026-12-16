@@ -1,0 +1,59 @@
+.lang-app {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 24px 16px;
+  background: #1c1c1e;
+  color: #e8e8e8;
+  min-height: 100vh;
+  box-sizing: border-box;
+  font-family: system-ui, sans-serif;
+
+  h1 {
+    font-size: 20px;
+    margin: 0 0 16px;
+    color: #e8e8e8;
+  }
+
+  textarea {
+    width: 100%;
+    box-sizing: border-box;
+    background: #2c2c2e;
+    color: #e8e8e8;
+    border: 1px solid #3a3a3c;
+    border-radius: 10px;
+    padding: 12px;
+    font: inherit;
+    resize: vertical;
+  }
+
+  button {
+    margin-top: 10px;
+    background: #0a84ff;
+    color: #fff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 18px;
+    font: inherit;
+    cursor: pointer;
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+
+  .error {
+    color: #ff6961;
+  }
+
+  .card {
+    margin-top: 14px;
+    background: #2c2c2e;
+    border-radius: 10px;
+    padding: 12px 14px;
+
+    .src { color: #98989d; margin: 0 0 6px; }
+    .dst { color: #e8e8e8; font-size: 18px; margin: 0 0 8px; }
+    .meta { color: #98989d; font-size: 12px; }
+  }
+}

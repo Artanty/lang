@@ -31,7 +31,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.8"
+__version__ = "1.0.9"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
@@ -43,7 +43,7 @@ if not logging.getLogger().handlers:
 log = logging.getLogger("lang")
 
 BACK_DIR = Path(__file__).resolve().parent
-WEB_DIST = BACK_DIR.parent / "web" / "dist"
+WEB_DIST = BACK_DIR.parent / "web-react" / "dist"
 
 app = Flask(__name__, static_folder=None)
 app.config["OPENAPI_TITLE"] = "lang back"

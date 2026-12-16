@@ -1,0 +1,28 @@
+<main class="lang-app">
+  <h1>lang</h1>
+
+  <div class="input-wrap">
+    <textarea
+      [(ngModel)]="text"
+      rows="4"
+      placeholder="Text to translate…"
+      (keydown.enter)="$event.preventDefault(); translate()"
+    ></textarea>
+  </div>
+
+  <button type="button" (click)="translate()" [disabled]="busy()">
+    {{ busy() ? 'Translating…' : 'Translate' }}
+  </button>
+
+  @if (error()) {
+    <p class="error">{{ error() }}</p>
+  }
+
+  @if (result(); as r) {
+    <div class="card">
+      <p class="src">{{ r.source_text }}</p>
+      <p class="dst">{{ r.translated_text }}</p>
+      <span class="meta">{{ r.from_lang }} → {{ r.to_lang }}{{ r.from_cache ? ' · cached' : '' }}</span>
+    </div>
+  }
+</main>

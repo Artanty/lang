@@ -11,7 +11,7 @@ remote for [ext](../ext)'s side-panel host.
     python-requests gets 429-fingerprinted)
   - `app.py` — translate / languages / history / favorite / delete, topics
     (`/translator/v1/api/topics`, a word may sit in several) and images
-    (`/translator/v1/api/images`) + `--init-db`; serves `web/dist` at `/`
+    (`/translator/v1/api/images`) + `--init-db`; serves `web-react/dist` at `/`
   - `features/` — vendored backend-slots loader + the `openapi` feature
     (`FEAT_OPENAPI_SLOT=route` in `.env` → `/openapi.json`,
     `/openapi/validate`; docstrings document the routes)
@@ -24,7 +24,7 @@ remote for [ext](../ext)'s side-panel host.
   the paste-to-attach component used by the result card, the word editor
   and an opened topic.
 - `build/` — githooklib seat (local `file:` dep). A commit message
-  containing `-d;` runs the copy handler: `web/src` is mirrored into
+  containing `-d;` runs the copy handler: `web-react/src` is mirrored into
   `../ext/web-ext/remotes-dev/lang/src` (that repo commits it on its own
   cadence), plus the usual version bump + tag.
 
