@@ -1,28 +1,96 @@
-<main class="lang-app">
+<main class="lang-app" [attr.aria-busy]="busy()">
   <h1>lang</h1>
+
+  <div class="bar">
+    <select [ngModel]="from()" (ngModelChange)="from.set($event)">
+      <option value="auto">Detect</option>
+      @for (l of languages(); track l.code) {
+        <option [value]="l.code">{{ l.name }}</option>
+      }
+    </select>
+    <button type="button" class="swap" title="Swap" (click)="swap()">⇄</button>
+    <select [ngModel]="to()" (ngModelChange)="to.set($event)">
+      @for (l of languages(); track l.code) {
+        <option [value]="l.code">{{ l.name }}</option>
+      }
+    </select>
+    <button type="button" class="go" [disabled]="busy()" (click)="translate()">
+      {{ busy() ? 'Translating…' : 'Translate' }}
+    </button>
+  </div>
 
   <div class="input-wrap">
     <textarea
-      [(ngModel)]="text"
+      [ngModel]="text()"
+      (ngModelChange)="text.set($event)"
       rows="4"
-      placeholder="Text to translate…"
+      placeholder="Type to translate…"
       (keydown.enter)="$event.preventDefault(); translate()"
     ></textarea>
+    @if (text()) {
+      <button type="button" class="clear" title="Clear" (click)="clear()">✕</button>
+    }
   </div>
 
-  <button type="button" (click)="translate()" [disabled]="busy()">
-    {{ busy() ? 'Translating…' : 'Translate' }}
-  </button>
-
   @if (error()) {
-    <p class="error">{{ error() }}</p>
+    <div class="error">{{ error() }}</div>
   }
 
-  @if (result(); as r) {
-    <div class="card">
-      <p class="src">{{ r.source_text }}</p>
-      <p class="dst">{{ r.translated_text }}</p>
-      <span class="meta">{{ r.from_lang }} → {{ r.to_lang }}{{ r.from_cache ? ' · cached' : '' }}</span>
+  @if (busy()) {
+    <div class="result loading" role="status">Translating…</div>
+  } @else if (result(); as r) {
+    <div class="result">
+      <div class="meta">
+        {{ r.detected_lang ? r.detected_lang + ' → ' : '' }}{{ r.target_lang }}{{ r.from_cache ? ' · cached' : '' }}
+      </div>
+      <div class="text">{{ r.translated_text }}</div>
+      @if (r.alternatives.length > 0) {
+        <div class="alts">
+          @for (a of r.alternatives; track a) {
+            <button type="button" class="alt" (click)="useAlt(a)">{{ a }}</button>
+          }
+        </div>
+      }
     </div>
   }
+
+  <div class="lists">
+    <div class="tabs">
+      <button type="button" [class.on]="listMode() === 'history'" (click)="showList('history')">History</button>
+      <button type="button" [class.on]="listMode() === 'favorites'" (click)="showList('favorites')">★</button>
+    </div>
+
+    @for (h of history(); track h.id) {
+      <div class="row">
+        @if (editId() === h.id) {
+          <div class="row-edit">
+            <textarea [ngModel]="editSrc()" (ngModelChange)="editSrc.set($event)" rows="2"></textarea>
+            <textarea [ngModel]="editTrans()" (ngModelChange)="editTrans.set($event)" rows="2"></textarea>
+            <div class="row-edit-actions">
+              <button type="button" class="go" (click)="saveEdit()">Save</button>
+              <button type="button" (click)="editId.set(null)">Cancel</button>
+            </div>
+          </div>
+        } @else {
+          <div class="row-main">
+            <button type="button" class="star" [class.onn]="h.favorite" (click)="star(h.id)">★</button>
+            <span class="row-texts" (click)="startEdit(h)">
+              <span>{{ h.source_text }}</span>
+              <span class="row-trans">{{ h.translated_text }}</span>
+              @if (h.alternatives.length > 0) {
+                <span class="row-alts">
+                  @for (a of h.alternatives; track a) {
+                    <em>{{ a }}</em>
+                  }
+                </span>
+              }
+            </span>
+            <button type="button" class="del" (click)="remove(h.id)">✕</button>
+          </div>
+        }
+      </div>
+    } @empty {
+      <div class="empty">{{ listMode() === 'favorites' ? 'No favorites yet' : 'No history yet' }}</div>
+    }
+  </div>
 </main>
