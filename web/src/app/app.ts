@@ -1,4 +1,4 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, ElementRef, OnInit, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Api, HistoryItem, Language, TranslateResult } from './core/api';
 
@@ -26,6 +26,7 @@ export class App implements OnInit {
   protected readonly editSrc = signal('');
   protected readonly editTrans = signal('');
   private readonly busyRef = { current: false };
+  private readonly inputEl = viewChild.required<ElementRef<HTMLTextAreaElement>>('input');
 
   ngOnInit(): void {
     this.api.languages().then((b) => this.languages.set(b.languages)).catch(() => {});
@@ -66,6 +67,7 @@ export class App implements OnInit {
     this.text.set('');
     this.result.set(null);
     this.error.set('');
+    this.inputEl().nativeElement.focus();
   }
 
   protected useAlt(alt: string): void {

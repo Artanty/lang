@@ -21,6 +21,7 @@
 
   <div class="input-wrap">
     <textarea
+      #input
       [ngModel]="text()"
       (ngModelChange)="text.set($event)"
       rows="4"
