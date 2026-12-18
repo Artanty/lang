@@ -4,3 +4,10 @@ html, body {
   background: #1c1c1e;
   color-scheme: dark;
 }
+
+/* feat slot hosts (version-display badge etc.) — minimal chrome, the feature styles itself */
+.feat-slot {
+  display: block;
+  min-height: 0;
+  margin-bottom: 4px;
+}

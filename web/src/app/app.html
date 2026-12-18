@@ -1,5 +1,8 @@
 <main class="lang-app" [attr.aria-busy]="busy()">
   <h1>lang</h1>
+  <!-- feat badge (version-display): row + attrs come from /feat.json at runtime —
+      safe FEAT_VERSION_DISPLAY_* rows, no baked envs -->
+  <div class="feat-slot" langFeatSlot slotName="app-version"></div>
 
   <div class="bar">
     <select [ngModel]="from()" (ngModelChange)="from.set($event)">

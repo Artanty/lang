@@ -1,11 +1,12 @@
 import { Component, ElementRef, OnInit, inject, signal, viewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { FeatSlotDirective } from './feat-slot.directive';
 import { Api, HistoryItem, Language, TranslateResult } from './core/api';
 
 const DEFAULT_TO = 'ru';
 
 @Component({
-  imports: [FormsModule],
+  imports: [FormsModule, FeatSlotDirective],
   selector: 'lang-root',
   styleUrl: './app.scss',
   templateUrl: './app.html',
