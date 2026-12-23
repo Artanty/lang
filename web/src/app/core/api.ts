@@ -1,12 +1,18 @@
-import { Injectable, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { Injectable } from '@angular/core';
 
 // Deploy-time env (safe-api-v2 row, written to the slave .env by serf);
 // falls back to the live snapdeploy back.
 const BASE =
   (typeof process !== 'undefined' && process.env?.['PRJ_LANG_BACK_URL']) ||
   'https://info-for-garvell-d118e.containers.snapdeploy.app';
+
+// noy@back on the VDS fronts the snapdeploy back (safe row PRJ_NOY_API_URL).
+// The free-tier back sleeps after ~1 min idle and its header-less 503 wake page
+// reads as a CORS failure in the browser; noy wakes it (POST wake API + poll)
+// and passes requests through, so the first call just takes ~60-90s instead.
+const THRU =
+  (typeof process !== 'undefined' && process.env?.['PRJ_THRU_URL']) ||
+  'https://87-249-53-180.sslip.io/noy';
 
 // older backs omit topics/images — the UI must not crash on them
 const withLists = <T extends { topics?: unknown[]; images?: unknown[] }>(item: T): T & { topics: unknown[]; images: unknown[] } => ({
@@ -46,26 +52,50 @@ export interface HistoryItem {
 
 @Injectable({ providedIn: 'root' })
 export class Api {
-  private readonly http = inject(HttpClient);
+  private backReady: Promise<void> | null = null;
+
+  // One wake per page load: noy's make-wake-request blocks until the back is up
+  // (snapdeploy strategy, ~185s budget). Failures are swallowed — the thru call
+  // that follows still works whenever the back happens to be awake.
+  private warmBack(): Promise<void> {
+    if (!this.backReady) {
+      this.backReady = fetch(
+        `${THRU}/make-wake-request?target=${encodeURIComponent(BASE + '/healthz')}&app=lang-web&maxWaitMs=180000`,
+        { cache: 'no-store' },
+      ).then(
+        () => undefined,
+        () => undefined,
+      );
+    }
+    return this.backReady;
+  }
 
   private async call<T>(path: string, init?: Record<string, unknown>): Promise<T> {
-    let body: (T & { status?: string; message?: string }) | null = null;
+    await this.warmBack();
+    const method = (typeof init?.['method'] === 'string' ? init['method'] : 'GET').toLowerCase();
+    const body = typeof init?.['body'] === 'string' ? init['body'] : null;
+    // thru mirrors the upstream status/body; method+body ride as query params
+    // (timeout_s=120: the back itself is awake by now, this covers slow queries)
+    const qs =
+      'target=' + encodeURIComponent(BASE + path) +
+      (method !== 'get' ? '&method=' + method : '') +
+      (body ? '&body=' + encodeURIComponent(body) : '') +
+      '&timeout_s=120';
+    let payload: (T & { status?: string; message?: string }) | null = null;
+    let status = 0;
+    let ok = false;
     try {
-      body = await firstValueFrom(
-        this.http.request<T & { status?: string; message?: string }>(
-          (init?.['method'] as never) || 'GET',
-          BASE + path,
-          { ...init, responseType: 'json' },
-        ),
-      );
-    } catch (e) {
-      const status = e instanceof Object && 'status' in e ? (e as { status: number }).status : 0;
-      throw new Error('HTTP ' + status);
+      const res = await fetch(`${THRU}/thru?${qs}`);
+      status = res.status;
+      ok = res.ok;
+      payload = await res.json().catch(() => null);
+    } catch {
+      throw new Error('HTTP 0');
     }
-    if (!body || body.status !== 'ok') {
-      throw new Error(body?.message || 'HTTP error');
+    if (!ok || !payload || payload.status !== 'ok') {
+      throw new Error(payload?.message || 'HTTP ' + status);
     }
-    return body;
+    return payload;
   }
 
   private json<T>(method: string, path: string, payload?: unknown): Promise<T> {
