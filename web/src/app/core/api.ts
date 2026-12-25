@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable, signal } from '@angular/core';
 
 // Deploy-time env (safe-api-v2 row, written to the slave .env by serf);
 // falls back to the live snapdeploy back.
@@ -54,6 +54,9 @@ export interface HistoryItem {
 export class Api {
   private backReady: Promise<void> | null = null;
 
+  // in-flight request count (including the noy wake) — drives the global overlay
+  readonly loading = signal(0);
+
   // One wake per page load: noy's make-wake-request blocks until the back is up
   // (snapdeploy strategy, ~185s budget). Failures are swallowed — the thru call
   // that follows still works whenever the back happens to be awake.
@@ -71,6 +74,15 @@ export class Api {
   }
 
   private async call<T>(path: string, init?: Record<string, unknown>): Promise<T> {
+    this.loading.set(this.loading() + 1);
+    try {
+      return await this.callInner<T>(path, init);
+    } finally {
+      this.loading.set(this.loading() - 1);
+    }
+  }
+
+  private async callInner<T>(path: string, init?: Record<string, unknown>): Promise<T> {
     await this.warmBack();
     const method = (typeof init?.['method'] === 'string' ? init['method'] : 'GET').toLowerCase();
     const body = typeof init?.['body'] === 'string' ? init['body'] : null;

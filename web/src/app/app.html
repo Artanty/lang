@@ -1,3 +1,9 @@
+@if (loading() > 0) {
+  <div class="global-loading" role="status">
+    <span class="spinner"></span>
+    <span class="global-loading-text">Waiting for backend…</span>
+  </div>
+}
 <main class="lang-app" [attr.aria-busy]="busy()">
   <h1>lang</h1>
   <!-- feat badge (version-display): row + attrs come from /feat.json at runtime —

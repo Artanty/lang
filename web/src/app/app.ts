@@ -14,6 +14,8 @@ const DEFAULT_TO = 'ru';
 export class App implements OnInit {
   private readonly api = inject(Api);
 
+  protected readonly loading = this.api.loading;
+
   protected readonly languages = signal<Language[]>([]);
   protected readonly text = signal('');
   protected readonly from = signal('auto');
