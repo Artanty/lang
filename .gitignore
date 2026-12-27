@@ -166,3 +166,5 @@ __pycache__/
 
 # zcode session artifacts
 .zcode/
+
+/input

@@ -10,6 +10,7 @@ Run:      .venv/bin/python app.py
 Init DB:  .venv/bin/python app.py --init-db
 """
 
+
 import base64
 import hashlib
 import io
@@ -34,7 +35,7 @@ from features import loader as feat_loader
 import db
 import gtx
 
-__version__ = "1.0.11"
+__version__ = "1.0.12"
 from config import CONFIG
 
 if not logging.getLogger().handlers:
